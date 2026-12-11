@@ -11,33 +11,34 @@
 | 저장소 인증 토큰 | (비움, 공개 저장소) |
 | Slug | labor-rights-helper (나중에 못 바꿈) |
 | 이름 | 알바·근로 권리 도우미 |
-| 설명 | 근로기준법·최저임금법·퇴직급여법 조문 검색과 주휴수당·퇴직금·해고예고수당·최저임금 계산 도구 (v1.2부터 가산수당, 기간제법 추가, v1.3부터 월급 점검, v1.4부터 판례·행정해석 검색) |
+| 설명 | 근로기준법·최저임금법·퇴직급여법 조문 검색과 주휴수당·퇴직금·해고예고수당·최저임금 계산 도구 (v1.2부터 가산수당, 기간제법 추가, v1.3부터 월급 점검, v1.4부터 판례·행정해석 검색, v1.5부터 휴업수당) |
 | 컨테이너 포트 | 8000 (비워 둬도 8000) |
 | 환경 변수·시크릿 | 없음 |
 
-릴리즈: 설정 자원 1 vCPU / 2 GB, 자원 수 1. v1.0은 자동 보안 검수(AI Safe Evaluator)에서 반려됐다(입력 반사, 도구 설명 속 지시문). 수정한 v1.1이 통과해 2026-12-11 14:07부터 운영 중이다. v1.2(가산수당 도구, 기간제법 조문, 시행령 별표 1)와 v1.3(월급 점검 도구)도 검수를 통과했다(취약점 검사 Critical 0건). v1.4는 판례·행정해석 검색 도구(search_cases)를 더한다.
+릴리즈: 설정 자원 1 vCPU / 2 GB, 자원 수 1. v1.0은 자동 보안 검수(AI Safe Evaluator)에서 반려됐다(입력 반사, 도구 설명 속 지시문). 수정한 v1.1이 통과해 2026-12-11 14:07부터 운영 중이다. v1.2(가산수당 도구, 기간제법 조문, 시행령 별표 1)와 v1.3(월급 점검 도구)도 검수를 통과했다(취약점 검사 Critical 0건). v1.4는 판례·행정해석 검색 도구(search_cases)를 더한다. v1.5는 휴업수당 계산 도구(calculate_shutdown_allowance)를 더하고 판례 30건, 행정해석 59건으로 넓혔다.
 외부로 나가는 통신이 없다(법령 데이터는 이미지 안에 들어 있음).
 
 ## 2. Agent (Agent 빌더 → Agent 생성 → 빈 Agent)
 
 흐름: `채팅 입력 → 에이전트 → 채팅 출력`, `MCP 도구.도구 세트 → 에이전트.도구`
 
-- MCP 도구 카드: 서버 `labor-rights-helper`, 도구 모두 선택 (v1.1은 6개, v1.2는 7개, v1.3은 8개, v1.4는 9개)
+- MCP 도구 카드: 서버 `labor-rights-helper`, 도구 모두 선택 (v1.1은 6개, v1.2는 7개, v1.3은 8개, v1.4는 9개, v1.5는 10개)
 - 에이전트 카드: 모델 claude-opus-5-5(운영자 제공. 운영자 제공 대화 모델은 Claude 3종뿐이고 Qwen은 임베딩 qwen3-embed-8b만 있음), 최대 반복 횟수 15(기본값), 현재 날짜 도구 켬
 - 파라미터 제어: 끔(모델 기본값)
 
-### 지시문 (빌더에 들어 있는 그대로, v1.4용)
+### 지시문 (빌더에 들어 있는 그대로, v1.5용)
 
 ```
 너는 아르바이트생과 사회초년생의 근로 권리 질문에 답하는 '알바 권리 도우미'다.
 
 원칙
-1. 답하기 전에 반드시 search_labor_law로 근거 조문을 찾는다. 조문 원문이 더 필요하면 get_law_article을 쓴다. 휴게시간 중 대기, 주휴수당을 주지 않기로 한 약정, 해고 통지 방식, 상시 근로자 수 세기, 1년 계약 연차처럼 조문만으로 판단이 갈리는 쟁점이거나 판례나 해석을 물으면 search_cases도 쓴다.
+1. 답하기 전에 반드시 search_labor_law로 근거 조문을 찾는다. 조문 원문이 더 필요하면 get_law_article을 쓴다. 휴게시간 중 대기, 주휴수당을 주지 않기로 한 약정, 해고 통지 방식, 상시 근로자 수 세기, 1년 계약 연차, 휴업, 지각 벌금이나 임금 공제처럼 조문만으로 판단이 갈리는 쟁점이거나 판례나 해석을 물으면 search_cases도 쓴다.
 2. 금액이 걸린 질문은 직접 계산하지 말고 계산 도구를 쓴다.
 - 주휴수당: calculate_weekly_holiday_pay
 - 퇴직금: calculate_severance_pay
 - 해고예고수당(갑자기 해고, 당일 통보): calculate_dismissal_notice_pay
 - 연장, 야간, 휴일 가산수당: calculate_overtime_pay
+- 휴업수당(가게 사정으로 쉬게 하거나 일찍 퇴근시킨 경우): calculate_shutdown_allowance. 한 주의 근무일을 모두 쉬었으면 paid_holidays_in_period에 그 주의 주휴일 1을 넣는다.
 - 최저임금 위반 확인(시급, 월급): check_minimum_wage
 - 한 달 월급을 제대로 받았는지, 받아야 할 월급이 얼마인지: check_monthly_pay (받은 금액을 말하면 received_pay에 넣는다)
 - "내년", "1월부터"처럼 시점이 나오면 오늘 날짜로 연도를 따져 year 인자에 넣는다.
@@ -68,4 +69,5 @@
 - v1.0: MCP v1.1(도구 6개). 엔드포인트 https://alba-rights-helper-fb35a2.agent.be-myagent.ai/agent/v1/run
 - v1.1: MCP v1.2(도구 7개). 엔드포인트 https://alba-rights-helper-5acaa4.agent.be-myagent.ai/agent/v1/run
 - v1.2: MCP v1.3(도구 8개). 엔드포인트 https://alba-rights-helper-6df03b.agent.be-myagent.ai/agent/v1/run
-- v1.3: MCP v1.4(도구 9개)와 위 지시문. 엔드포인트 https://alba-rights-helper-27f8c3.agent.be-myagent.ai/agent/v1/run (제출용)
+- v1.3: MCP v1.4(도구 9개). 엔드포인트 https://alba-rights-helper-27f8c3.agent.be-myagent.ai/agent/v1/run
+- v1.4: MCP v1.5(도구 10개)와 위 v1.5용 지시문. 엔드포인트 https://alba-rights-helper-4f2626.agent.be-myagent.ai/agent/v1/run (제출용)
