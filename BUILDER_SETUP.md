@@ -68,3 +68,4 @@
 - v1.0: MCP v1.1(도구 6개). 엔드포인트 https://alba-rights-helper-fb35a2.agent.be-myagent.ai/agent/v1/run
 - v1.1: MCP v1.2(도구 7개). 엔드포인트 https://alba-rights-helper-5acaa4.agent.be-myagent.ai/agent/v1/run
 - v1.2: MCP v1.3(도구 8개). 엔드포인트 https://alba-rights-helper-6df03b.agent.be-myagent.ai/agent/v1/run
+- v1.3: MCP v1.4(도구 9개)와 위 지시문. 엔드포인트 https://alba-rights-helper-27f8c3.agent.be-myagent.ai/agent/v1/run (제출용)
