@@ -121,6 +121,7 @@ def search_labor_law(query: str, top_k: int = 5) -> dict:
     주휴수당, 퇴직금, 해고, 최저임금, 휴게시간, 연차, 근로계약서, 임금체불 같은 일상 표현으로 검색해도 된다.
     답변하기 전에 반드시 이 도구로 근거 조문을 찾고, 결과의 law·article을 출처로 밝힌다."""
     top_k = max(1, min(int(top_k), 10))
+    query = query[:500]  # 토큰 수와 조문 번호 매칭 횟수 상한: 긴 입력으로 CPU를 묶지 못하게
     hits = RETRIEVER.search(query, top_k)
     return {"query": query, "results": [{k: h[k] for k in ("law", "article", "title", "text", "source_url", "score")} for h in hits]}
 
