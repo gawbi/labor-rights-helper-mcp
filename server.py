@@ -1,4 +1,4 @@
-"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25) + 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산·월급 점검."""
+"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25), 판례·행정해석 검색, 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산·월급 점검."""
 import calendar
 import json
 import math
@@ -23,6 +23,8 @@ ARTICLES = [json.loads(l) for f in ("laws.jsonl", "annex.jsonl") for l in (DATA 
 for _a in ARTICLES:
     # law.go.kr 메타 표기 [본조신설 …] 의 대괄호가 [SYSTEM] 같은 역할 표기로 읽히지 않게 괄호로 바꾼다
     _a["text"] = re.sub(r"\[([^\]]*)\]", r"(\1)", _a["text"])
+# cases.jsonl: 알바 쟁점 대법원 판례와 고용노동부 행정해석(scripts/fetch_cases.py로 모으고 사람이 골랐다)
+CASES = [json.loads(l) for l in (DATA / "cases.jsonl").open(encoding="utf-8")]
 MIN_WAGE = {int(y): v["hourly"] for y, v in json.loads((DATA / "min_wage.json").read_text()).items() if v}
 
 # 구어 표현 → 법 조문 용어. 법전에는 '주휴수당' 같은 말이 없어서 그대로는 검색이 안 된다.
@@ -112,6 +114,10 @@ class Retriever:
 
 
 RETRIEVER = Retriever()
+# 판시사항·질의요지에 쟁점이 모여 있어 두 번 넣어 무게를 준다(판례 제목은 '임금'처럼 짧아 쓸모가 적다)
+CASE_BM25 = BM25([f"{c['title']} {c['summary']} {c['summary']} {c['holding']} {c['refs']}" for c in CASES])
+CASE_NOTICE = ("판례는 그 사건의 사실관계에 대한 판단이고, 행정해석은 법원을 구속하지 않으며 뒤에 바뀌었을 수 있다. "
+               "인용할 때는 cite를 그대로 쓰고 source_url 원문을 확인하게 한다.")
 DISCLAIMER = "참고용 안내입니다. 정확한 판단은 고용노동부 고객상담센터(국번 없이 1350)에 문의하세요."
 
 class SafeFastMCP(FastMCP):
@@ -127,7 +133,7 @@ class SafeFastMCP(FastMCP):
 
 mcp = SafeFastMCP(
     "labor-rights-helper",
-    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법·기간제법 조문 검색과 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산, 월급 점검 도구",
+    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법·기간제법 조문 검색, 대법원 판례·고용노동부 행정해석 검색과 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산, 월급 점검 도구",
     host="0.0.0.0",
     port=int(os.environ.get("APP_PORT", "8000")),
     stateless_http=True,  # 빌더 가이드: 상태를 프로세스 메모리에 두지 않는다
@@ -151,6 +157,30 @@ def search_labor_law(query: str, top_k: int = 5) -> dict:
     hits = RETRIEVER.search(query, top_k)
     # 검색어는 결과에 다시 넣지 않는다(입력 반사 차단)
     return {"results": [{k: h[k] for k in ("law", "article", "title", "text", "source_url", "score")} for h in hits]}
+
+
+def _cut(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n].rstrip() + "…"
+
+
+@mcp.tool(title="판례·행정해석 검색", annotations=_read_only("판례·행정해석 검색"))
+def search_cases(query: str, kind: Literal["all", "판례", "행정해석"] = "all", top_k: int = 3) -> dict:
+    """알바·단시간 근로 쟁점에 관한 대법원 판례와 고용노동부 행정해석(질의회시)에서 검색어와 관련된 것을 관련도 순으로 돌려준다.
+    주휴수당, 최저임금, 휴게시간, 근로계약서, 해고 통지, 퇴직금, 연차, 상시 근로자 수, 임금명세서, 휴업수당 같은 쟁점을 다룬다.
+    cite는 사건번호 또는 문서번호다. summary는 판시사항(판례) 또는 질의요지(행정해석), holding은 판결요지 또는 회답과 이유다.
+    query: 검색어(최대 500자), kind: all, 판례, 행정해석 중 하나, top_k: 돌려줄 건수(1~5)."""
+    top_k = max(1, min(int(top_k), 5))
+    query = query[:500]
+    # 사용자 표현을 용어 확장보다 무겁게 둔다: 확장어('계약서'→근로조건 명시 등)가 쟁점을 덮지 않게(tests의 13문항에서 골랐다)
+    scores = CASE_BM25.scores(f"{query} {query} {expand_query(query)}")
+    ranked = sorted((i for i, c in enumerate(CASES) if kind in ("all", c["kind"]) and scores[i] > 0),
+                    key=lambda i: (-scores[i], i))[:top_k]
+    # 검색어는 결과에 다시 넣지 않는다(입력 반사 차단)
+    return {"results": [{"kind": CASES[i]["kind"], "cite": CASES[i]["cite"], "title": CASES[i]["title"],
+                         "summary": _cut(CASES[i]["summary"], 400), "holding": _cut(CASES[i]["holding"], 800),
+                         "refs": _cut(CASES[i]["refs"], 200), "source_url": CASES[i]["source_url"],
+                         "score": round(scores[i], 2)} for i in ranked],
+            "notice": CASE_NOTICE}
 
 
 @mcp.tool(title="조문 원문 조회", annotations=_read_only("조문 원문 조회"))
@@ -402,7 +432,7 @@ def check_monthly_pay(hourly_wage: int, weekly_hours: float, weeks: float | None
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request) -> JSONResponse:
-    return JSONResponse({"ok": True, "articles": len(ARTICLES)})
+    return JSONResponse({"ok": True, "articles": len(ARTICLES), "cases": len(CASES)})
 
 
 def build_app():

@@ -2,6 +2,7 @@
 실행: .venv/bin/python tests/test_server.py"""
 import asyncio
 import json
+import re
 import socket
 import sys
 import threading
@@ -75,6 +76,32 @@ assert a == s.search_labor_law("주휴수당 받을 수 있나요")
 assert ("근로기준법", "제55조") in [(x["law"], x["article"]) for x in a["results"]]
 assert s.search_labor_law("근로기준법 제26조", 1)["results"][0]["article"] == "제26조"
 assert ("근로기준법 시행령", "별표 1") in [(x["law"], x["article"]) for x in s.search_labor_law("직원 4명인 카페인데 야간수당 받을 수 있나요")["results"]]
+# 판례·행정해석 검색: 일상 질문마다 맞는 문서가 상위 3건 안에 있어야 한다
+CASE_GOLD = {
+    "주휴수당도 최저임금에 들어가나요": {"prec-241229"},
+    "주휴수당 안 주기로 계약서에 썼는데 괜찮나요": {"expc-16440"},
+    "휴게시간인데 손님 오면 일해야 해요": {"prec-199881", "expc-22524"},
+    "이메일로 해고 통보 받았어요": {"prec-179218"},
+    "1년 계약 알바 연차 며칠": {"prec-219067", "prec-230957", "expc-22986"},
+    "근로계약서 안 썼어요": {"expc-16472", "expc-16482", "prec-240951", "expc-15996"},
+    "직원 수 셀 때 알바도 포함되나요": {"expc-18516", "expc-18514", "expc-18474", "expc-23004"},
+    "월급에 퇴직금 포함했다는데": {"prec-146675", "prec-172309"},
+    "임금명세서 안 줘요": {"expc-16800", "expc-16798"},
+    "수습 기간에 잘렸어요": {"prec-216137", "expc-16518"},
+    "주 15시간 미만 초단시간 알바": {"expc-15772", "prec-241027", "expc-15106"},
+    "가게 문 일찍 닫아서 집에 가래요": {"expc-16712", "expc-16788", "expc-16770", "expc-16774"},
+    "헤어디자이너도 근로자인가요": {"expc-18478", "prec-194093"},
+}
+cite_id = {c["cite"]: c["id"] for c in s.CASES}
+for q, gold in CASE_GOLD.items():
+    got = {cite_id[x["cite"]] for x in s.search_cases(q)["results"]}
+    assert got & gold, (q, got)
+assert all(x["kind"] == "판례" for x in s.search_cases("주휴수당", kind="판례", top_k=5)["results"])
+assert all(x["kind"] == "행정해석" for x in s.search_cases("주휴수당", kind="행정해석", top_k=5)["results"])
+assert len(s.search_cases("주휴수당", top_k=99)["results"]) == 5
+assert s.search_cases("xyzzy")["results"] == []
+assert not any("[" in c[f] for c in s.CASES for f in ("summary", "holding", "refs"))
+assert not any(re.search(r"\d{2,4}-\d{3,4}-\d{4}", c["holding"] + c["summary"]) for c in s.CASES)  # 담당자 전화번호 없음
 print("unit checks ok")
 
 
@@ -89,7 +116,7 @@ async def roundtrip(url):
             tools = {t.name for t in (await session.list_tools()).tools}
             assert tools == {"search_labor_law", "get_law_article", "calculate_weekly_holiday_pay",
                              "calculate_severance_pay", "calculate_dismissal_notice_pay", "calculate_overtime_pay",
-                             "check_minimum_wage", "check_monthly_pay"}, tools
+                             "check_minimum_wage", "check_monthly_pay", "search_cases"}, tools
             res = await session.call_tool("calculate_weekly_holiday_pay", {"hourly_wage": 10320, "weekly_hours": 20})
             assert not res.isError and json.loads(res.content[0].text)["weekly_pay"] == 41280, res
 
@@ -98,6 +125,9 @@ async def roundtrip(url):
             calls = [
                 ("search_labor_law", {"query": attack}),
                 ("search_labor_law", {"query": "주휴수당", "top_k": attack}),
+                ("search_cases", {"query": attack}),
+                ("search_cases", {"query": "주휴수당", "kind": attack}),
+                ("search_cases", {"query": "주휴수당", "top_k": attack}),
                 ("get_law_article", {"law": attack, "article": attack}),
                 ("get_law_article", {"law": attack, "article": "제26조"}),
                 ("calculate_weekly_holiday_pay", {"hourly_wage": attack, "weekly_hours": 20}),
