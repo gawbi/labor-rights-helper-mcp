@@ -1,4 +1,4 @@
-"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25), 판례·행정해석 검색, 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산·월급 점검."""
+"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25), 판례·행정해석 검색, 주휴수당·퇴직금·해고예고수당·휴업수당·가산수당·최저임금 계산·월급 점검."""
 import calendar
 import json
 import math
@@ -34,7 +34,8 @@ GLOSSARY = [
     (("해고", "잘렸", "잘림", "짤렸", "짤림", "나가라", "나오지 말"), "해고의 예고 30일 전에 예고 통상임금 해고사유 서면통지 부당해고"),
     (("몇 시간", "최대", "52시간", "주 52", "너무 많이 일"), "근로시간 1주간 40시간 연장 근로의 제한 12시간"),
     (("이자", "늦게 줘", "늦게 주"), "미지급 임금에 대한 지연이자"),
-    (("깨면", "깨뜨", "변상", "물어내", "벌금", "월급에서 깐", "월급에서 빼", "선불", "가불"), "위약 예정의 금지 위약금 손해배상액 예정 전차금 상계의 금지"),
+    (("깨면", "깨뜨", "변상", "물어내", "벌금", "월급에서 깐", "월급에서 빼", "월급에서 뗀", "선불", "가불", "지각"),
+     "위약 예정의 금지 위약금 손해배상액 예정 전차금 상계의 금지 제재 규정의 제한 감급 임금 공제"),
     (("남자", "여자", "성별", "차별", "외국인", "국적"), "균등한 처우 남녀 성별 차별적 대우 국적"),
     (("시효", "청구 기한", "기한이", "몇 년"), "임금의 시효 3년 임금채권"),
     (("경력증명서", "재직증명서"), "사용증명서 사용 기간 업무 종류"),
@@ -51,7 +52,8 @@ GLOSSARY = [
     (("괴롭힘", "갑질"), "직장 내 괴롭힘의 금지 조치"),
     (("명세서",), "임금명세서 임금대장 기재사항"),
     (("미성년", "청소년", "고등학생", "중학생", "18세", "18살", "17살", "16살", "15살"), "최저 연령 취직인허증 연소자 증명서 18세 미만 근로시간 야간근로와 휴일근로의 제한"),
-    (("휴업", "가게 문", "쉬게", "집에 가", "일찍 퇴근", "오지 말"), "휴업수당 사용자의 귀책사유 휴업 100분의 70 평균임금"),
+    (("휴업", "가게 문", "쉬게", "쉬라", "쉬래", "손님이 없", "손님 없", "집에 가", "일찍 퇴근", "오지 말"),
+     "휴업수당 사용자의 귀책사유 휴업 100분의 70 평균임금"),
 ]
 
 ARTICLE_RE = re.compile(r"제?\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
@@ -133,7 +135,7 @@ class SafeFastMCP(FastMCP):
 
 mcp = SafeFastMCP(
     "labor-rights-helper",
-    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법·기간제법 조문 검색, 대법원 판례·고용노동부 행정해석 검색과 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산, 월급 점검 도구",
+    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법·기간제법 조문 검색, 대법원 판례·고용노동부 행정해석 검색과 주휴수당·퇴직금·해고예고수당·휴업수당·가산수당·최저임금 계산, 월급 점검 도구",
     host="0.0.0.0",
     port=int(os.environ.get("APP_PORT", "8000")),
     stateless_http=True,  # 빌더 가이드: 상태를 프로세스 메모리에 두지 않는다
@@ -299,6 +301,61 @@ def calculate_dismissal_notice_pay(hourly_wage: int, daily_hours: float, months_
         "notice_pay": pay,
         "formula": f"1일 통상임금 {daily:,.0f}원(시급 {hourly_wage:,}원 × {daily_hours}시간) × 30일 = {pay:,}원",
         "note": "해고는 사유와 시기를 서면으로 통지해야 효력이 있습니다(근로기준법 제27조). 부당해고라고 생각되면 3개월 이내에 노동위원회에 구제신청할 수 있습니다(제28조, 상시 5명 이상 사업장).",
+        "basis": basis,
+        "notice": DISCLAIMER,
+    }
+
+
+@mcp.tool(title="휴업수당 계산", annotations=_read_only("휴업수당 계산"))
+def calculate_shutdown_allowance(hourly_wage: int, daily_hours: float, weekly_hours: float, shutdown_days: int,
+                                 paid_holidays_in_period: int = 0, average_daily_wage: int = 0,
+                                 paid_during_shutdown: int = 0, five_or_more_employees: bool = True) -> dict:
+    """가게 사정(손님이 적어서, 재료가 떨어져서, 매장 공사 등)으로 사장님이 쉬게 하거나 일찍 퇴근시켜 일하지 못한 기간의 휴업수당을 계산한다.
+    hourly_wage: 시급(원), daily_hours: 1일 소정근로시간, weekly_hours: 1주 소정근로시간,
+    shutdown_days: 일하기로 한 날 중 쉬게 된 날 수(일찍 퇴근시킨 날도 1일로 센다),
+    paid_holidays_in_period: 휴업기간에 들어 있는 유급휴일(주휴일 등) 수. 한 주의 근무일을 모두 쉬었으면 그 주의 주휴일 1일을 넣는다.
+    average_daily_wage: 1일 평균임금(원, 최근 3개월 임금 총액 ÷ 그 기간 총일수). 모르면 0으로 두면 추정한다.
+    paid_during_shutdown: 쉬게 된 날들에 이미 받은 임금(일찍 퇴근한 날 일한 시간만큼 받은 돈 등, 원),
+    five_or_more_employees: 상시 근로자 5명 이상 사업장이면 true, 4명 이하면 false."""
+    basis = [{"law": "근로기준법", "article": "제46조"}, {"law": "근로기준법 시행령", "article": "제26조"},
+             {"law": "근로기준법", "article": "제2조"}]
+    if (hourly_wage <= 0 or daily_hours <= 0 or weekly_hours <= 0 or shutdown_days < 0 or paid_holidays_in_period < 0
+            or shutdown_days + paid_holidays_in_period <= 0 or average_daily_wage < 0 or paid_during_shutdown < 0):
+        return {"error": "시급과 근로시간은 0보다 커야 하고, 쉬게 된 날은 1일 이상, 금액은 0 이상이어야 합니다."}
+    if not five_or_more_employees:
+        return {"eligible": False, "shutdown_allowance": 0,
+                "reason": "상시 4명 이하 사업장에는 휴업수당 규정(근로기준법 제46조)이 적용되지 않습니다(근로기준법 시행령 제7조 별표 1).",
+                "basis": [{"law": "근로기준법", "article": "제11조"}, {"law": "근로기준법 시행령", "article": "제7조"},
+                          {"law": "근로기준법 시행령", "article": "별표 1"}],
+                "notice": DISCLAIMER}
+    # 주 15시간 미만이면 유급휴일 규정이 없다(근로기준법 제18조 제3항)
+    holiday_hours = min(weekly_hours, 40) / 40 * 8 if weekly_hours >= 15 else 0
+    holidays = paid_holidays_in_period if holiday_hours else 0
+    estimated = average_daily_wage == 0
+    # shortcut: 3개월 임금이 일정했다고 보고 (소정근로 + 주휴) 1주 임금 ÷ 7로 추정. 연장수당·상여가 크면 실제 평균임금을 받아야 정확
+    avg_daily = hourly_wage * (weekly_hours + holiday_hours) / 7 if estimated else average_daily_wage
+    days = shutdown_days + holidays
+    ordinary = hourly_wage * (daily_hours * shutdown_days + holiday_hours * holidays)
+    avg_total = avg_daily * days
+    if avg_total * 0.7 > ordinary:  # 평균임금 70%가 통상임금보다 많으면 통상임금으로 줄 수 있다(제46조 제1항 단서)
+        method, pay = "통상임금", math.floor(round(max(ordinary - paid_during_shutdown, 0), 6))
+        formula = f"통상임금 {ordinary:,.0f}원 - 이미 받은 임금 {paid_during_shutdown:,}원 = {pay:,}원"
+    else:
+        method, pay = "평균임금의 70%", math.floor(round(max(avg_total - paid_during_shutdown, 0) * 0.7, 6))  # 부동소수 오차로 1원 깎이지 않게
+        formula = (f"(1일 평균임금 {avg_daily:,.2f}원 × {days}일 - 이미 받은 임금 {paid_during_shutdown:,}원) × 0.7 = {pay:,}원"
+                   f" (휴업일 {shutdown_days}일 + 유급휴일 {holidays}일)")
+    return {
+        "eligible": True,
+        "shutdown_allowance": pay,
+        "method": method,
+        "average_daily_wage": round(avg_daily, 2),
+        "average_wage_estimated": estimated,
+        "formula": formula,
+        "assumption": ("1일 평균임금을 시급 × (1주 소정근로시간 + 주휴시간) ÷ 7로 추정했습니다. 최근 3개월 임금 총액을 알려 주면 다시 계산합니다."
+                       if estimated else ""),
+        "note": "손님이 적거나 재료가 떨어지는 등 가게 운영상의 이유로 쉬게 했다면 사용자 귀책사유로 넓게 봅니다. 천재지변 같은 불가항력이거나 "
+                "노동위원회 승인을 받은 경우에는 이보다 적게 줄 수 있습니다(제46조 제2항). 휴업기간의 유급휴일도 휴업수당에 포함합니다"
+                "(고용노동부 근로기준정책과-2858). 이 금액은 법이 정한 최소 기준입니다.",
         "basis": basis,
         "notice": DISCLAIMER,
     }

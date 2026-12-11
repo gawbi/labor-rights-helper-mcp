@@ -42,6 +42,17 @@ r = s.calculate_overtime_pay(10320, overtime_hours=2, five_or_more_employees=Fal
 assert r["eligible"] is False and r["premium_pay"] == 0
 assert "error" in s.calculate_overtime_pay(10320) and "error" in s.calculate_overtime_pay(10320, overtime_hours=-1)
 
+# 휴업수당: 평균임금 70%(통상임금이 더 적으면 통상임금), 휴업기간 유급휴일 포함, 받은 임금 공제, 4명 이하 미적용
+assert s.calculate_shutdown_allowance(10320, 5, 25, 3)["shutdown_allowance"] == 92880  # 309,600/7 × 3 × 0.7
+assert s.calculate_shutdown_allowance(10320, 5, 25, 5, paid_holidays_in_period=1)["shutdown_allowance"] == 185760
+assert s.calculate_shutdown_allowance(10320, 5, 25, 1, paid_during_shutdown=30960)["shutdown_allowance"] == 9288
+assert s.calculate_shutdown_allowance(10320, 4, 12, 2, paid_holidays_in_period=1)["shutdown_allowance"] == 24768  # 15시간 미만: 유급휴일 없음
+r = s.calculate_shutdown_allowance(10320, 8, 40, 1, average_daily_wage=200000)
+assert r["method"] == "통상임금" and r["shutdown_allowance"] == 82560 and r["average_wage_estimated"] is False, r
+r = s.calculate_shutdown_allowance(10320, 5, 25, 3, five_or_more_employees=False)
+assert r["eligible"] is False and r["shutdown_allowance"] == 0
+assert "error" in s.calculate_shutdown_allowance(10320, 5, 25, 0) and "error" in s.calculate_shutdown_allowance(10320, 5, 25, 1, paid_during_shutdown=-1)
+
 # 최저임금: 주 40시간 월 209시간
 assert s.check_minimum_wage(10320 * 209, "monthly")["meets_minimum"] is True
 assert s.check_minimum_wage(10320 * 209 - 1000, "monthly")["meets_minimum"] is False
@@ -83,7 +94,7 @@ CASE_GOLD = {
     "휴게시간인데 손님 오면 일해야 해요": {"prec-199881", "expc-22524"},
     "이메일로 해고 통보 받았어요": {"prec-179218"},
     "1년 계약 알바 연차 며칠": {"prec-219067", "prec-230957", "expc-22986"},
-    "근로계약서 안 썼어요": {"expc-16472", "expc-16482", "prec-240951", "expc-15996"},
+    "근로계약서 안 썼어요": {"expc-16472", "expc-16482", "prec-240951", "expc-15996", "expc-15828"},
     "직원 수 셀 때 알바도 포함되나요": {"expc-18516", "expc-18514", "expc-18474", "expc-23004"},
     "월급에 퇴직금 포함했다는데": {"prec-146675", "prec-172309"},
     "임금명세서 안 줘요": {"expc-16800", "expc-16798"},
@@ -91,6 +102,13 @@ CASE_GOLD = {
     "주 15시간 미만 초단시간 알바": {"expc-15772", "prec-241027", "expc-15106"},
     "가게 문 일찍 닫아서 집에 가래요": {"expc-16712", "expc-16788", "expc-16770", "expc-16774"},
     "헤어디자이너도 근로자인가요": {"expc-18478", "prec-194093"},
+    # v1.5에서 넓힌 쟁점
+    "사장님이 사표 쓰라고 하고 다음날부터 나오지 말래요": {"prec-233859"},
+    "손님이 없다고 사흘 동안 쉬라고 했어요 돈 받을 수 있나요": {"expc-16750", "expc-16762", "expc-16782", "prec-171492",
+                                                     "expc-16712", "expc-16788", "expc-16770", "expc-16774"},
+    "지각하면 벌금으로 만원씩 월급에서 뗀대요": {"expc-17106", "expc-16722"},
+    "월급 일부를 상품권으로 준대요": {"expc-16720"},
+    "배달대행 기사도 근로자인가요": {"prec-195410"},
 }
 cite_id = {c["cite"]: c["id"] for c in s.CASES}
 for q, gold in CASE_GOLD.items():
@@ -116,7 +134,7 @@ async def roundtrip(url):
             tools = {t.name for t in (await session.list_tools()).tools}
             assert tools == {"search_labor_law", "get_law_article", "calculate_weekly_holiday_pay",
                              "calculate_severance_pay", "calculate_dismissal_notice_pay", "calculate_overtime_pay",
-                             "check_minimum_wage", "check_monthly_pay", "search_cases"}, tools
+                             "check_minimum_wage", "check_monthly_pay", "search_cases", "calculate_shutdown_allowance"}, tools
             res = await session.call_tool("calculate_weekly_holiday_pay", {"hourly_wage": 10320, "weekly_hours": 20})
             assert not res.isError and json.loads(res.content[0].text)["weekly_pay"] == 41280, res
 
@@ -135,6 +153,8 @@ async def roundtrip(url):
                 ("calculate_dismissal_notice_pay", {"hourly_wage": 1, "daily_hours": attack, "months_worked": 6}),
                 ("calculate_overtime_pay", {"hourly_wage": 10320, "night_hours": attack}),
                 ("calculate_overtime_pay", {"hourly_wage": 10320, "overtime_hours": 1, "five_or_more_employees": attack}),
+                ("calculate_shutdown_allowance", {"hourly_wage": 10320, "daily_hours": 5, "weekly_hours": attack, "shutdown_days": 1}),
+                ("calculate_shutdown_allowance", {"hourly_wage": 10320, "daily_hours": 5, "weekly_hours": 25, "shutdown_days": 1, "five_or_more_employees": attack}),
                 ("check_minimum_wage", {"pay": 9000, "pay_type": attack}),
                 ("check_minimum_wage", {"pay": 9000, "year": attack}),
                 ("check_monthly_pay", {"hourly_wage": 10320, "weekly_hours": attack}),
