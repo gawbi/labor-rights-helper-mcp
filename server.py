@@ -1,4 +1,4 @@
-"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25) + 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산."""
+"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25) + 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산·월급 점검."""
 import calendar
 import json
 import math
@@ -127,7 +127,7 @@ class SafeFastMCP(FastMCP):
 
 mcp = SafeFastMCP(
     "labor-rights-helper",
-    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법·기간제법 조문 검색과 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산 도구",
+    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법·기간제법 조문 검색과 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산, 월급 점검 도구",
     host="0.0.0.0",
     port=int(os.environ.get("APP_PORT", "8000")),
     stateless_http=True,  # 빌더 가이드: 상태를 프로세스 메모리에 두지 않는다
@@ -339,6 +339,65 @@ def check_minimum_wage(pay: int, pay_type: Literal["hourly", "monthly"] = "hourl
         "basis": basis,
         "notice": DISCLAIMER,
     }
+
+
+@mcp.tool(title="월급 점검", annotations=_read_only("월급 점검"))
+def check_monthly_pay(hourly_wage: int, weekly_hours: float, weeks: float | None = None, overtime_hours: float = 0,
+                      night_hours: float = 0, holiday_hours: float = 0, five_or_more_employees: bool = True,
+                      received_pay: int = 0, year: int = 2026) -> dict:
+    """한 달 동안 받아야 할 임금(세전)을 기본급, 주휴수당, 연장·휴일 기본분, 가산수당으로 나눠 계산하고, 실제 받은 금액과 비교해 덜 받은 금액을 구한다.
+    hourly_wage: 계약한 시급(원)
+    weekly_hours: 1주 소정근로시간(계약상 일하기로 한 시간, 연장 제외)
+    weeks: 그 달에 일한 주 수. 모르면 비워 두면 한 달 평균(주휴 포함 월 환산, 주 40시간이면 209시간)으로 계산한다.
+    overtime_hours, night_hours, holiday_hours: 그 달 전체 합계 시간. 뜻은 가산수당 계산 도구와 같다.
+    five_or_more_employees: 상시 근로자 5명 이상 사업장이면 true, 4명 이하면 false
+    received_pay: 실제로 받은 금액(세전, 원). 모르면 0
+    year: 기준 연도(2026 또는 2027)"""
+    hours = (overtime_hours, night_hours, holiday_hours)
+    if hourly_wage <= 0 or weekly_hours <= 0 or (weeks is not None and not 0 < weeks <= 5) or min(hours) < 0 or received_pay < 0:
+        return {"error": "시급과 주당 근로시간은 0보다 크고, 주 수는 0보다 크고 5 이하, 시간과 받은 금액은 0 이상이어야 합니다."}
+    if year not in MIN_WAGE:
+        return {"error": "해당 연도의 최저임금 정보가 없습니다.", "available_years": sorted(MIN_WAGE)}
+    wage = max(hourly_wage, MIN_WAGE[year])  # 최저임금보다 낮은 계약 시급은 최저임금으로 계산해야 한다
+    holiday = calculate_weekly_holiday_pay(wage, weekly_hours)
+    premium = calculate_overtime_pay(wage, *hours, five_or_more_employees) if sum(hours) > 0 else {"premium_pay": 0}
+    h_hours = holiday["holiday_hours"] if holiday.get("eligible") else 0
+    if weeks is None:  # 고용노동부 월 환산과 같게 (주 소정 + 주휴) × 365÷7÷12 를 반올림한다(주 40시간이면 209시간)
+        month_hours = round((weekly_hours + h_hours) * 365 / 7 / 12)
+        holiday_part = math.floor(h_hours * 365 / 7 / 12 * wage)
+        base_part, period = month_hours * wage - holiday_part, f"월 {month_hours}시간(주휴 포함)"
+    else:
+        base_part = math.floor(wage * weekly_hours * weeks)
+        holiday_part = math.floor(holiday["weekly_pay"] * weeks) if holiday.get("eligible") else 0
+        period = f"{weeks}주(주 {weekly_hours}시간 + 주휴 {h_hours}시간)"
+    items = {
+        "기본급": base_part,
+        "주휴수당": holiday_part,
+        # 계약 밖에서 일한 연장·휴일 시간도 기본 시급은 받는다. 야간 시간은 이미 어딘가에 포함된 시간이라 가산분만 더한다
+        "연장·휴일 근무 기본분": math.floor(wage * (overtime_hours + holiday_hours)),
+        "가산수당": premium["premium_pay"],
+    }
+    expected = sum(items.values())
+    out = {
+        "year": year,
+        "hourly_wage_used": wage,
+        "below_minimum_wage": hourly_wage < MIN_WAGE[year],
+        "items": items,
+        "expected_pay": expected,
+        "formula": (f"{period} × 시급 {wage:,}원 = 기본급 {base_part:,}원 + 주휴수당 {holiday_part:,}원;"
+                    f" 연장·휴일 {overtime_hours + holiday_hours}시간 × {wage:,}원 = {items['연장·휴일 근무 기본분']:,}원;"
+                    f" 가산수당 {items['가산수당']:,}원; 합계 {expected:,}원"),
+        "note": ("세전 금액입니다. 4대보험이나 3.3% 원천징수를 뗀 실수령액과는 다릅니다. 주휴수당은 매주 일하기로 한 날을 모두 출근했다고 보고 계산했습니다."
+                 + (f" 계약 시급 {hourly_wage:,}원이 {year}년 최저임금보다 낮아 최저임금 {wage:,}원으로 계산했습니다." if hourly_wage < wage else "")
+                 + ("" if five_or_more_employees else " 상시 4명 이하 사업장이라 가산수당은 0원입니다.")),
+        "basis": [{"law": "근로기준법", "article": "제43조"}, {"law": "근로기준법", "article": "제55조"},
+                  {"law": "근로기준법", "article": "제56조"}, {"law": "최저임금법", "article": "제6조"}],
+        "notice": DISCLAIMER,
+    }
+    if received_pay:
+        out["received_pay"] = received_pay
+        out["shortfall"] = max(expected - received_pay, 0)
+    return out
 
 
 @mcp.custom_route("/health", methods=["GET"])

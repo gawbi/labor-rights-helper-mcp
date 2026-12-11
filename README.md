@@ -15,6 +15,7 @@
 | `calculate_dismissal_notice_pay` | 해고예고수당 |
 | `calculate_overtime_pay` | 연장·야간·휴일 가산수당 (상시 4명 이하 사업장은 미적용) |
 | `check_minimum_wage` | 최저임금 위반 여부 (2026년 10,320원, 2027년 10,700원) |
+| `check_monthly_pay` | 월급 점검: 받아야 할 한 달 임금(기본급, 주휴, 연장·휴일 기본분, 가산수당)과 덜 받은 금액 |
 
 ## 실행
 

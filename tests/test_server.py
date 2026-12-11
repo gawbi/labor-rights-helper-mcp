@@ -50,6 +50,18 @@ assert s.check_minimum_wage(1_100_000, "monthly", weekly_hours=20)["monthly_paid
 assert s.check_minimum_wage(10700, year=2027)["meets_minimum"] is True
 assert "error" in s.check_minimum_wage(10000, year=2020)
 
+# 월급 점검: 월 환산은 최저임금 월 환산액과 같아야 한다(주 40시간 209시간)
+assert s.check_monthly_pay(10320, 40)["expected_pay"] == 10320 * 209
+r = s.check_monthly_pay(10320, 20, received_pay=900000)
+assert r["items"] == {"기본급": 893909, "주휴수당": 179371, "연장·휴일 근무 기본분": 0, "가산수당": 0}, r
+assert r["expected_pay"] == 10320 * 104 and r["shortfall"] == 173280
+r = s.check_monthly_pay(9000, 20, overtime_hours=4, night_hours=6)  # 최저임금 미달 시급은 최저임금으로
+assert r["below_minimum_wage"] and r["items"]["가산수당"] == 51600 and r["items"]["연장·휴일 근무 기본분"] == 41280
+assert s.check_monthly_pay(10320, 20, overtime_hours=4, five_or_more_employees=False)["items"]["가산수당"] == 0
+assert s.check_monthly_pay(10320, 12, weeks=4)["items"]["주휴수당"] == 0
+assert "shortfall" not in s.check_monthly_pay(10320, 20)
+assert "error" in s.check_monthly_pay(10320, 20, weeks=6) and "error" in s.check_monthly_pay(10320, 20, year=2020)
+
 # 조문 조회
 assert s.get_law_article("근로기준법", "제26조")["title"] == "해고의 예고"
 assert s.get_law_article("근로기준법시행령", "30조")["title"] == "휴일"
@@ -77,7 +89,7 @@ async def roundtrip(url):
             tools = {t.name for t in (await session.list_tools()).tools}
             assert tools == {"search_labor_law", "get_law_article", "calculate_weekly_holiday_pay",
                              "calculate_severance_pay", "calculate_dismissal_notice_pay", "calculate_overtime_pay",
-                             "check_minimum_wage"}, tools
+                             "check_minimum_wage", "check_monthly_pay"}, tools
             res = await session.call_tool("calculate_weekly_holiday_pay", {"hourly_wage": 10320, "weekly_hours": 20})
             assert not res.isError and json.loads(res.content[0].text)["weekly_pay"] == 41280, res
 
@@ -95,6 +107,8 @@ async def roundtrip(url):
                 ("calculate_overtime_pay", {"hourly_wage": 10320, "overtime_hours": 1, "five_or_more_employees": attack}),
                 ("check_minimum_wage", {"pay": 9000, "pay_type": attack}),
                 ("check_minimum_wage", {"pay": 9000, "year": attack}),
+                ("check_monthly_pay", {"hourly_wage": 10320, "weekly_hours": attack}),
+                ("check_monthly_pay", {"hourly_wage": 10320, "weekly_hours": 20, "weeks": attack, "received_pay": attack}),
                 (attack, {}),
             ]
             for name, args in calls:
