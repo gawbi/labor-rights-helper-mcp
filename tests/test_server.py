@@ -1,0 +1,92 @@
+"""계산 도구·조문 조회·검색 자체 점검 + 실제 MCP(Streamable HTTP) 왕복 테스트.
+실행: .venv/bin/python tests/test_server.py"""
+import asyncio
+import json
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import server as s  # noqa: E402
+
+# 주휴수당: (min(주시간,40)/40*8) * 시급
+assert s.calculate_weekly_holiday_pay(10320, 20)["weekly_pay"] == 41280
+assert s.calculate_weekly_holiday_pay(10320, 40)["weekly_pay"] == 82560
+assert s.calculate_weekly_holiday_pay(10320, 45)["holiday_hours"] == 8
+assert s.calculate_weekly_holiday_pay(10320, 14)["eligible"] is False
+assert s.calculate_weekly_holiday_pay(10320, 20, False)["eligible"] is False
+
+# 퇴직금: 마지막 근무일 2025-12-31 → 퇴직일 2026-01-01, 직전 3개월 2025-10-01~12-31 = 92일
+r = s.calculate_severance_pay("2025-01-01", "2025-12-31", 6_000_000)
+assert r["eligible"] and r["service_days"] == 365, r
+assert r["severance_pay"] == 1956521, r  # 6,000,000/92*30
+assert s.calculate_severance_pay("2025-01-02", "2025-12-31", 6_000_000)["eligible"] is False  # 1년 하루 모자람
+assert s.calculate_severance_pay("2024-01-01", "2025-12-31", 6_000_000, weekly_hours=14)["eligible"] is False
+assert "error" in s.calculate_severance_pay("2025/01/01", "2025-12-31", 1)
+assert s._minus_months(s.date(2026, 5, 31), 3) == s.date(2026, 2, 28)
+
+# 해고예고수당: 시급 × 1일 시간 × 30
+assert s.calculate_dismissal_notice_pay(10320, 8, 6)["notice_pay"] == 2476800
+assert s.calculate_dismissal_notice_pay(10320, 8, 2)["eligible"] is False
+assert s.calculate_dismissal_notice_pay(10320, 8, 6, notice_days_given=30)["eligible"] is False
+assert s.calculate_dismissal_notice_pay(10320, 8, 6, notice_days_given=10)["notice_pay"] == 2476800
+
+# 최저임금: 주 40시간 월 209시간
+assert s.check_minimum_wage(10320 * 209, "monthly")["meets_minimum"] is True
+assert s.check_minimum_wage(10320 * 209 - 1000, "monthly")["meets_minimum"] is False
+r = s.check_minimum_wage(9000)
+assert r["meets_minimum"] is False and r["shortfall_per_hour"] == 1320
+assert s.check_minimum_wage(1_100_000, "monthly", weekly_hours=20)["monthly_paid_hours"] == 104
+assert s.check_minimum_wage(10700, year=2027)["meets_minimum"] is True
+assert "error" in s.check_minimum_wage(10000, year=2020)
+
+# 조문 조회
+assert s.get_law_article("근로기준법", "제26조")["title"] == "해고의 예고"
+assert s.get_law_article("근로기준법시행령", "30조")["title"] == "휴일"
+assert s.get_law_article("근로기준법", "제43조의2")["title"] == "체불사업주 명단 공개"
+assert "error" in s.get_law_article("근로기준법", "제999조")
+
+# 검색: 같은 질문은 항상 같은 결과(재실행 일관성)
+a = s.search_labor_law("주휴수당 받을 수 있나요")
+assert a == s.search_labor_law("주휴수당 받을 수 있나요")
+assert ("근로기준법", "제55조") in [(x["law"], x["article"]) for x in a["results"]]
+assert s.search_labor_law("근로기준법 제26조", 1)["results"][0]["article"] == "제26조"
+print("unit checks ok")
+
+
+# 실제 MCP 클라이언트로 / 와 /mcp 둘 다 왕복
+async def roundtrip(url):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async with streamablehttp_client(url) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = {t.name for t in (await session.list_tools()).tools}
+            assert tools == {"search_labor_law", "get_law_article", "calculate_weekly_holiday_pay",
+                             "calculate_severance_pay", "calculate_dismissal_notice_pay", "check_minimum_wage"}, tools
+            res = await session.call_tool("calculate_weekly_holiday_pay", {"hourly_wage": 10320, "weekly_hours": 20})
+            assert not res.isError and json.loads(res.content[0].text)["weekly_pay"] == 41280, res
+            return len(tools)
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = free_port()
+    srv = uvicorn.Server(uvicorn.Config(s.build_app(), host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=srv.run, daemon=True).start()
+    while not srv.started:
+        time.sleep(0.05)
+    for path in ("/mcp", "/"):
+        print(path, "tools:", asyncio.run(roundtrip(f"http://127.0.0.1:{port}{path}")))
+    srv.should_exit = True
+    print("mcp roundtrip ok")
