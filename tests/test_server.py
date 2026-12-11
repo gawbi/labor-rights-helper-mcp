@@ -33,6 +33,14 @@ assert s.calculate_dismissal_notice_pay(10320, 8, 2)["eligible"] is False
 assert s.calculate_dismissal_notice_pay(10320, 8, 6, notice_days_given=30)["eligible"] is False
 assert s.calculate_dismissal_notice_pay(10320, 8, 6, notice_days_given=10)["notice_pay"] == 2476800
 
+# 가산수당: 연장·야간 50%, 휴일 8시간 이내 50%·초과 100%, 4명 이하 사업장은 미적용
+r = s.calculate_overtime_pay(10320, overtime_hours=2, night_hours=3)
+assert r["premium_pay"] == 25800 and r["breakdown"] == {"연장": 10320, "야간": 15480}, r
+assert s.calculate_overtime_pay(10320, holiday_hours=10)["premium_pay"] == 41280 + 20640
+r = s.calculate_overtime_pay(10320, overtime_hours=2, five_or_more_employees=False)
+assert r["eligible"] is False and r["premium_pay"] == 0
+assert "error" in s.calculate_overtime_pay(10320) and "error" in s.calculate_overtime_pay(10320, overtime_hours=-1)
+
 # 최저임금: 주 40시간 월 209시간
 assert s.check_minimum_wage(10320 * 209, "monthly")["meets_minimum"] is True
 assert s.check_minimum_wage(10320 * 209 - 1000, "monthly")["meets_minimum"] is False
@@ -47,12 +55,14 @@ assert s.get_law_article("근로기준법", "제26조")["title"] == "해고의 �
 assert s.get_law_article("근로기준법시행령", "30조")["title"] == "휴일"
 assert s.get_law_article("근로기준법", "제43조의2")["title"] == "체불사업주 명단 공개"
 assert "error" in s.get_law_article("근로기준법", "제999조")
+assert s.get_law_article("기간제 및 단시간근로자 보호 등에 관한 법률", "제6조")["title"] == "단시간근로자의 초과근로 제한"
 
 # 검색: 같은 질문은 항상 같은 결과(재실행 일관성)
 a = s.search_labor_law("주휴수당 받을 수 있나요")
 assert a == s.search_labor_law("주휴수당 받을 수 있나요")
 assert ("근로기준법", "제55조") in [(x["law"], x["article"]) for x in a["results"]]
 assert s.search_labor_law("근로기준법 제26조", 1)["results"][0]["article"] == "제26조"
+assert ("근로기준법 시행령", "별표 1") in [(x["law"], x["article"]) for x in s.search_labor_law("직원 4명인 카페인데 야간수당 받을 수 있나요")["results"]]
 print("unit checks ok")
 
 
@@ -66,7 +76,8 @@ async def roundtrip(url):
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
             assert tools == {"search_labor_law", "get_law_article", "calculate_weekly_holiday_pay",
-                             "calculate_severance_pay", "calculate_dismissal_notice_pay", "check_minimum_wage"}, tools
+                             "calculate_severance_pay", "calculate_dismissal_notice_pay", "calculate_overtime_pay",
+                             "check_minimum_wage"}, tools
             res = await session.call_tool("calculate_weekly_holiday_pay", {"hourly_wage": 10320, "weekly_hours": 20})
             assert not res.isError and json.loads(res.content[0].text)["weekly_pay"] == 41280, res
 
@@ -80,6 +91,8 @@ async def roundtrip(url):
                 ("calculate_weekly_holiday_pay", {"hourly_wage": attack, "weekly_hours": 20}),
                 ("calculate_severance_pay", {"start_date": attack, "last_work_date": attack, "wages_last_3_months": 1}),
                 ("calculate_dismissal_notice_pay", {"hourly_wage": 1, "daily_hours": attack, "months_worked": 6}),
+                ("calculate_overtime_pay", {"hourly_wage": 10320, "night_hours": attack}),
+                ("calculate_overtime_pay", {"hourly_wage": 10320, "overtime_hours": 1, "five_or_more_employees": attack}),
                 ("check_minimum_wage", {"pay": 9000, "pay_type": attack}),
                 ("check_minimum_wage", {"pay": 9000, "year": attack}),
                 (attack, {}),

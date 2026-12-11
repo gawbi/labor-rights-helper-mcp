@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-LAWS = ["근로기준법", "근로기준법 시행령", "최저임금법", "근로자퇴직급여 보장법"]
+LAWS = ["근로기준법", "근로기준법 시행령", "최저임금법", "근로자퇴직급여 보장법", "기간제 및 단시간근로자 보호 등에 관한 법률"]
 UA = "Mozilla/5.0 (compatible; law-corpus-fetcher)"
 BASE = "https://www.law.go.kr"
 

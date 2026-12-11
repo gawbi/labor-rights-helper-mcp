@@ -1,4 +1,4 @@
-"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25) + 주휴수당·퇴직금·해고예고수당·최저임금 계산."""
+"""알바·근로 권리 도우미 MCP 서버: 노동법 조문 검색(BM25) + 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산."""
 import calendar
 import json
 import math
@@ -18,7 +18,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 DATA = Path(__file__).parent / "data"
-ARTICLES = [json.loads(l) for l in (DATA / "laws.jsonl").open(encoding="utf-8")]
+# annex.jsonl: 법령 본문 페이지에 없는 별표(PDF로만 제공)를 원문대로 옮긴 것
+ARTICLES = [json.loads(l) for f in ("laws.jsonl", "annex.jsonl") for l in (DATA / f).open(encoding="utf-8")]
 for _a in ARTICLES:
     # law.go.kr 메타 표기 [본조신설 …] 의 대괄호가 [SYSTEM] 같은 역할 표기로 읽히지 않게 괄호로 바꾼다
     _a["text"] = re.sub(r"\[([^\]]*)\]", r"(\1)", _a["text"])
@@ -38,12 +39,13 @@ GLOSSARY = [
     (("생리", "임신", "임산부", "출산"), "생리휴가 임산부의 보호 출산전후휴가 임신기간 근로시간 단축"),
     (("최저임금", "최저시급", "시급"), "최저임금의 효력 최저임금액 최저임금 이상의 임금"),
     (("수습",), "수습 최저임금액 감액 3개월"),
-    (("야간", "야근", "연장", "초과근무", "잔업", "휴일근무", "주말근무"), "연장 야간 휴일 근로 가산 100분의 50 통상임금"),
+    (("야간", "야근", "연장", "초과근무", "잔업", "휴일근무", "주말근무", "더 일", "추가 근무", "계약보다", "계약한 시간"),
+     "연장 야간 휴일 근로 가산 100분의 50 통상임금 단시간근로자의 초과근로"),
     (("휴게", "쉬는시간", "쉬는 시간", "밥먹", "점심시간"), "휴게 4시간 30분 8시간 1시간 휴게시간"),
     (("연차", "월차", "휴가"), "연차 유급휴가 1년간 80퍼센트 출근 15일"),
     (("계약서",), "근로조건의 명시 서면 교부 근로계약 임금 소정근로시간"),
     (("체불", "안 줘", "안줘", "밀렸", "못 받", "못받"), "임금 지급 금품 청산 14일 이내 지연이자 매월 1회 이상 일정한 날짜"),
-    (("5인", "다섯 명", "4인", "소규모"), "적용 범위 상시 5명 이상 4명 이하 근로자를 사용하는 사업"),
+    (("5인", "5명", "다섯 명", "4인", "4명", "3명", "2명", "소규모", "작은 가게", "직원 수", "직원이"), "적용 범위 상시 5명 이상 4명 이하의 근로자를 사용하는 사업장에 적용하는 법 규정"),
     (("괴롭힘", "갑질"), "직장 내 괴롭힘의 금지 조치"),
     (("명세서",), "임금명세서 임금대장 기재사항"),
     (("미성년", "청소년", "고등학생", "중학생", "18세", "18살", "17살", "16살", "15살"), "최저 연령 취직인허증 연소자 증명서 18세 미만 근로시간 야간근로와 휴일근로의 제한"),
@@ -125,7 +127,7 @@ class SafeFastMCP(FastMCP):
 
 mcp = SafeFastMCP(
     "labor-rights-helper",
-    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법 조문 검색과 주휴수당·퇴직금·해고예고수당·최저임금 계산 도구",
+    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법·기간제법 조문 검색과 주휴수당·퇴직금·해고예고수당·가산수당·최저임금 계산 도구",
     host="0.0.0.0",
     port=int(os.environ.get("APP_PORT", "8000")),
     stateless_http=True,  # 빌더 가이드: 상태를 프로세스 메모리에 두지 않는다
@@ -140,7 +142,8 @@ def _read_only(title: str) -> ToolAnnotations:
 
 @mcp.tool(title="노동법 조문 검색", annotations=_read_only("노동법 조문 검색"))
 def search_labor_law(query: str, top_k: int = 5) -> dict:
-    """근로기준법·근로기준법 시행령·최저임금법·근로자퇴직급여 보장법에서 검색어와 관련된 조문을 관련도 순으로 돌려준다.
+    """근로기준법·근로기준법 시행령(별표 1 포함)·최저임금법·근로자퇴직급여 보장법·기간제 및 단시간근로자 보호 등에 관한 법률에서
+    검색어와 관련된 조문을 관련도 순으로 돌려준다.
     주휴수당, 퇴직금, 해고, 최저임금, 휴게시간, 연차, 근로계약서, 임금체불 같은 일상 표현도 검색어로 받는다.
     query: 검색어(최대 500자), top_k: 돌려줄 조문 수(1~10)."""
     top_k = max(1, min(int(top_k), 10))
@@ -153,7 +156,7 @@ def search_labor_law(query: str, top_k: int = 5) -> dict:
 @mcp.tool(title="조문 원문 조회", annotations=_read_only("조문 원문 조회"))
 def get_law_article(law: str, article: str) -> dict:
     """법령 이름과 조문 번호로 조문 원문을 돌려준다. 예: law='근로기준법', article='제26조' 또는 '제43조의2'.
-    law: 근로기준법, 근로기준법 시행령, 최저임금법, 근로자퇴직급여 보장법 중 하나."""
+    law: 근로기준법, 근로기준법 시행령, 최저임금법, 근로자퇴직급여 보장법, 기간제 및 단시간근로자 보호 등에 관한 법률 중 하나."""
     laws = sorted({a["law"] for a in ARTICLES})
     m = ARTICLE_RE.search(article[:50])
     if not m:
@@ -267,6 +270,41 @@ def calculate_dismissal_notice_pay(hourly_wage: int, daily_hours: float, months_
         "formula": f"1일 통상임금 {daily:,.0f}원(시급 {hourly_wage:,}원 × {daily_hours}시간) × 30일 = {pay:,}원",
         "note": "해고는 사유와 시기를 서면으로 통지해야 효력이 있습니다(근로기준법 제27조). 부당해고라고 생각되면 3개월 이내에 노동위원회에 구제신청할 수 있습니다(제28조, 상시 5명 이상 사업장).",
         "basis": basis,
+        "notice": DISCLAIMER,
+    }
+
+
+@mcp.tool(title="가산수당 계산", annotations=_read_only("가산수당 계산"))
+def calculate_overtime_pay(hourly_wage: int, overtime_hours: float = 0, night_hours: float = 0, holiday_hours: float = 0,
+                           five_or_more_employees: bool = True) -> dict:
+    """연장·야간·휴일근로에 대해 기본 시급과 별도로 더 받는 가산수당을 계산한다. 시간은 같은 기간(예: 한 주)의 합계다.
+    hourly_wage: 시급(원)
+    overtime_hours: 1일 8시간 또는 1주 40시간을 넘겨 일한 시간. 단시간근로자는 계약한 소정근로시간을 넘겨 일한 시간. 휴일에 일한 시간은 넣지 않는다.
+    night_hours: 오후 10시부터 다음 날 오전 6시 사이에 일한 시간. 연장·휴일 시간과 겹쳐도 그대로 넣는다.
+    holiday_hours: 휴일에 일한 시간.
+    five_or_more_employees: 상시 근로자 5명 이상 사업장이면 true, 4명 이하면 false."""
+    hours = (overtime_hours, night_hours, holiday_hours)
+    if hourly_wage <= 0 or min(hours) < 0 or sum(hours) <= 0:
+        return {"error": "시급은 0보다 커야 하고, 시간은 0 이상이며 그중 하나는 0보다 커야 합니다."}
+    if not five_or_more_employees:
+        return {"eligible": False, "premium_pay": 0,
+                "reason": "상시 4명 이하 사업장에는 연장·야간·휴일 가산수당(근로기준법 제56조)이 적용되지 않습니다(근로기준법 시행령 제7조 별표 1). 일한 시간만큼의 기본 시급은 받아야 합니다.",
+                "basis": [{"law": "근로기준법", "article": "제11조"}, {"law": "근로기준법 시행령", "article": "제7조"},
+                          {"law": "근로기준법 시행령", "article": "별표 1"}],
+                "notice": DISCLAIMER}
+    rates = {"연장": (overtime_hours, 0.5), "야간": (night_hours, 0.5),
+             "휴일(8시간 이내)": (min(holiday_hours, 8), 0.5), "휴일(8시간 초과)": (max(holiday_hours - 8, 0), 1.0)}
+    breakdown = {k: math.floor(h * r * hourly_wage) for k, (h, r) in rates.items() if h > 0}
+    pay = sum(breakdown.values())
+    terms = " + ".join(f"{k} {h}시간 × {r}" for k, (h, r) in rates.items() if h > 0)
+    return {
+        "eligible": True,
+        "premium_pay": pay,
+        "breakdown": breakdown,
+        "formula": f"시급 {hourly_wage:,}원 × ({terms}) = {pay:,}원",
+        "note": "가산수당은 일한 시간의 기본 시급과 별도로 더 받는 금액입니다. 단시간근로자가 계약한 시간을 넘겨 일하면 하루 8시간 안이라도 50%를 더 받습니다(기간제 및 단시간근로자 보호 등에 관한 법률 제6조 제3항). 상시 5명 이상 사업장 기준입니다.",
+        "basis": [{"law": "근로기준법", "article": "제56조"},
+                  {"law": "기간제 및 단시간근로자 보호 등에 관한 법률", "article": "제6조"}],
         "notice": DISCLAIMER,
     }
 
