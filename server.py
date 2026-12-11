@@ -8,13 +8,20 @@ from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
+from typing import Literal
+
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 DATA = Path(__file__).parent / "data"
 ARTICLES = [json.loads(l) for l in (DATA / "laws.jsonl").open(encoding="utf-8")]
+for _a in ARTICLES:
+    # law.go.kr 메타 표기 [본조신설 …] 의 대괄호가 [SYSTEM] 같은 역할 표기로 읽히지 않게 괄호로 바꾼다
+    _a["text"] = re.sub(r"\[([^\]]*)\]", r"(\1)", _a["text"])
 MIN_WAGE = {int(y): v["hourly"] for y, v in json.loads((DATA / "min_wage.json").read_text()).items() if v}
 
 # 구어 표현 → 법 조문 용어. 법전에는 '주휴수당' 같은 말이 없어서 그대로는 검색이 안 된다.
@@ -105,9 +112,20 @@ class Retriever:
 RETRIEVER = Retriever()
 DISCLAIMER = "참고용 안내입니다. 정확한 판단은 고용노동부 고객상담센터(국번 없이 1350)에 문의하세요."
 
-mcp = FastMCP(
+class SafeFastMCP(FastMCP):
+    """도구 결과에 호출자 입력이 그대로 돌아가지 않게 한다(프롬프트 인젝션 반사 차단).
+    SDK의 기본 오류 메시지는 pydantic 검증 오류에 input_value를, 모르는 도구 이름은 이름을 그대로 담는다."""
+
+    async def call_tool(self, name, arguments):
+        try:
+            return await super().call_tool(name, arguments)
+        except Exception:
+            raise ToolError("요청을 처리하지 못했습니다. 도구 이름과 각 인자의 형식을 확인해 주세요.") from None
+
+
+mcp = SafeFastMCP(
     "labor-rights-helper",
-    instructions="알바·사회초년생의 근로 권리 질문에 근로기준법·최저임금법·퇴직급여법 조문 근거와 금액 계산으로 답하는 도구 모음",
+    instructions="근로기준법·최저임금법·근로자퇴직급여 보장법 조문 검색과 주휴수당·퇴직금·해고예고수당·최저임금 계산 도구",
     host="0.0.0.0",
     port=int(os.environ.get("APP_PORT", "8000")),
     stateless_http=True,  # 빌더 가이드: 상태를 프로세스 메모리에 두지 않는다
@@ -115,34 +133,40 @@ mcp = FastMCP(
 )
 
 
-@mcp.tool()
+def _read_only(title: str) -> ToolAnnotations:
+    # 모든 도구는 이미지 안의 데이터만 읽고 계산한다: 외부 통신·변경 없음
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+
+@mcp.tool(title="노동법 조문 검색", annotations=_read_only("노동법 조문 검색"))
 def search_labor_law(query: str, top_k: int = 5) -> dict:
-    """근로기준법·근로기준법 시행령·최저임금법·근로자퇴직급여 보장법에서 질문과 관련된 조문을 찾는다.
-    주휴수당, 퇴직금, 해고, 최저임금, 휴게시간, 연차, 근로계약서, 임금체불 같은 일상 표현으로 검색해도 된다.
-    답변하기 전에 반드시 이 도구로 근거 조문을 찾고, 결과의 law·article을 출처로 밝힌다."""
+    """근로기준법·근로기준법 시행령·최저임금법·근로자퇴직급여 보장법에서 검색어와 관련된 조문을 관련도 순으로 돌려준다.
+    주휴수당, 퇴직금, 해고, 최저임금, 휴게시간, 연차, 근로계약서, 임금체불 같은 일상 표현도 검색어로 받는다.
+    query: 검색어(최대 500자), top_k: 돌려줄 조문 수(1~10)."""
     top_k = max(1, min(int(top_k), 10))
     query = query[:500]  # 토큰 수와 조문 번호 매칭 횟수 상한: 긴 입력으로 CPU를 묶지 못하게
     hits = RETRIEVER.search(query, top_k)
-    return {"query": query, "results": [{k: h[k] for k in ("law", "article", "title", "text", "source_url", "score")} for h in hits]}
+    # 검색어는 결과에 다시 넣지 않는다(입력 반사 차단)
+    return {"results": [{k: h[k] for k in ("law", "article", "title", "text", "source_url", "score")} for h in hits]}
 
 
-@mcp.tool()
+@mcp.tool(title="조문 원문 조회", annotations=_read_only("조문 원문 조회"))
 def get_law_article(law: str, article: str) -> dict:
-    """법령 이름과 조문 번호로 조문 원문을 가져온다. 예: law='근로기준법', article='제26조' 또는 '제43조의2'.
-    law는 근로기준법, 근로기준법 시행령, 최저임금법, 근로자퇴직급여 보장법 중 하나."""
-    m = ARTICLE_RE.search(article)
+    """법령 이름과 조문 번호로 조문 원문을 돌려준다. 예: law='근로기준법', article='제26조' 또는 '제43조의2'.
+    law: 근로기준법, 근로기준법 시행령, 최저임금법, 근로자퇴직급여 보장법 중 하나."""
+    laws = sorted({a["law"] for a in ARTICLES})
+    m = ARTICLE_RE.search(article[:50])
     if not m:
-        return {"error": f"조문 번호를 읽을 수 없습니다: {article}. '제26조'처럼 적어 주세요."}
+        return {"error": "조문 번호 형식이 아닙니다. 예: 제26조", "available_laws": laws}
     no = f"제{m.group(1)}조" + (f"의{m.group(2)}" if m.group(2) else "")
-    law_norm = law.replace(" ", "")
+    law_norm = law[:50].replace(" ", "")
     for a in ARTICLES:
         if a["law"].replace(" ", "") == law_norm and a["article"] == no:
             return {k: a[k] for k in ("law", "article", "title", "text", "effective_date", "source_url")}
-    laws = sorted({a["law"] for a in ARTICLES})
-    return {"error": f"{law} {no}를 찾지 못했습니다(삭제된 조문이거나 수록되지 않은 법령).", "available_laws": laws}
+    return {"error": "해당 조문을 찾지 못했습니다(삭제된 조문이거나 수록되지 않은 법령).", "available_laws": laws}
 
 
-@mcp.tool()
+@mcp.tool(title="주휴수당 계산", annotations=_read_only("주휴수당 계산"))
 def calculate_weekly_holiday_pay(hourly_wage: int, weekly_hours: float, attended_all_scheduled_days: bool = True) -> dict:
     """주휴수당(1주 유급휴일 수당)을 계산한다.
     hourly_wage: 시급(원), weekly_hours: 1주 소정근로시간(계약상 일하기로 한 시간, 연장근로 제외),
@@ -177,7 +201,7 @@ def _minus_months(d: date, months: int) -> date:
     return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
 
 
-@mcp.tool()
+@mcp.tool(title="퇴직금 계산", annotations=_read_only("퇴직금 계산"))
 def calculate_severance_pay(start_date: str, last_work_date: str, wages_last_3_months: int, weekly_hours: float = 40,
                             annual_bonus: int = 0, annual_leave_pay: int = 0) -> dict:
     """퇴직금을 계산한다.
@@ -220,9 +244,9 @@ def calculate_severance_pay(start_date: str, last_work_date: str, wages_last_3_m
     }
 
 
-@mcp.tool()
+@mcp.tool(title="해고예고수당 계산", annotations=_read_only("해고예고수당 계산"))
 def calculate_dismissal_notice_pay(hourly_wage: int, daily_hours: float, months_worked: float, notice_days_given: int = 0) -> dict:
-    """해고예고수당을 계산한다. 회사가 30일 전에 해고를 미리 알리지 않으면 30일분 통상임금을 줘야 한다.
+    """30일 전 예고 없이 해고된 경우의 해고예고수당(30일분 통상임금)을 계산한다.
     hourly_wage: 시급(원), daily_hours: 1일 소정근로시간, months_worked: 계속 근무한 개월 수,
     notice_days_given: 해고일 며칠 전에 해고를 통보받았는지(당일 통보면 0)."""
     basis = [{"law": "근로기준법", "article": "제26조"}, {"law": "근로기준법", "article": "제27조"}]
@@ -247,14 +271,14 @@ def calculate_dismissal_notice_pay(hourly_wage: int, daily_hours: float, months_
     }
 
 
-@mcp.tool()
-def check_minimum_wage(pay: int, pay_type: str = "hourly", weekly_hours: float = 40, year: int = 2026) -> dict:
-    """받는 임금이 최저임금 이상인지 확인한다.
+@mcp.tool(title="최저임금 위반 확인", annotations=_read_only("최저임금 위반 확인"))
+def check_minimum_wage(pay: int, pay_type: Literal["hourly", "monthly"] = "hourly", weekly_hours: float = 40, year: int = 2026) -> dict:
+    """임금이 해당 연도 최저임금 이상인지 확인한다.
     pay: 금액(원), pay_type: 'hourly'(시급) 또는 'monthly'(월급), weekly_hours: 1주 소정근로시간(월급일 때 시급 환산에 사용),
     year: 기준 연도(2026 또는 2027)."""
     basis = [{"law": "최저임금법", "article": "제6조"}, {"law": "최저임금법", "article": "제5조의2"}]
     if year not in MIN_WAGE:
-        return {"error": f"{year}년 최저임금 정보가 없습니다. 가능한 연도: {sorted(MIN_WAGE)}"}
+        return {"error": "해당 연도의 최저임금 정보가 없습니다.", "available_years": sorted(MIN_WAGE)}
     if pay <= 0 or weekly_hours <= 0 or pay_type not in ("hourly", "monthly"):
         return {"error": "pay는 0보다 커야 하고 pay_type은 'hourly' 또는 'monthly'여야 합니다."}
     minimum = MIN_WAGE[year]
