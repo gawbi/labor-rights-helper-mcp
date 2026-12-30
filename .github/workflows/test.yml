@@ -18,12 +18,12 @@ jobs:
         run: pip install -r requirements.txt
       - name: 계산 검증과 MCP 왕복 테스트
         run: python tests/test_server.py
-      - name: 검증셋 30문항 검색 평가 (Recall@5 0.80 재현 확인)
+      - name: 검증셋 30문항 검색 평가 (Recall@5 0.83 재현 확인)
         run: |
           python eval/eval_retrieval.py eval/qa_holdout.jsonl
           python - <<'PY'
           import json
           best = max(json.load(open("eval/results_qa_holdout.json")), key=lambda r: (r["R@5"], r["MRR"]))
           print(best)
-          assert abs(best["R@5"] - 0.80) < 1e-9, best
+          assert abs(best["R@5"] - 25 / 30) < 1e-9, best
           PY

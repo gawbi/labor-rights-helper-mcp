@@ -87,6 +87,11 @@ assert a == s.search_labor_law("주휴수당 받을 수 있나요")
 assert ("근로기준법", "제55조") in [(x["law"], x["article"]) for x in a["results"]]
 assert s.search_labor_law("근로기준법 제26조", 1)["results"][0]["article"] == "제26조"
 assert ("근로기준법 시행령", "별표 1") in [(x["law"], x["article"]) for x in s.search_labor_law("직원 4명인 카페인데 야간수당 받을 수 있나요")["results"]]
+# 법 용어가 없는 평소 말투로 물어도 맞는 조문이 상위 3개 안에 있어야 한다
+for _line in (Path(__file__).resolve().parent.parent / "eval" / "qa_words.jsonl").open(encoding="utf-8"):
+    _item = json.loads(_line)
+    _got = {(x["law"], x["article"]) for x in s.search_labor_law(_item["q"], 3)["results"]}
+    assert _got & {tuple(g) for g in _item["gold"]}, (_item["q"], _got)
 # 판례·행정해석 검색: 일상 질문마다 맞는 문서가 상위 3건 안에 있어야 한다
 CASE_GOLD = {
     "주휴수당도 최저임금에 들어가나요": {"prec-241229"},

@@ -33,15 +33,19 @@ AutoRAG처럼 같은 질문셋으로 검색 설정 조합을 비교해 가장 �
 |---|---|---|---|
 | 어절 BM25 | 0.10 | 0.10 | 0.07 |
 | 어절+글자 바이그램 BM25 | 0.30 | 0.40 | 0.22 |
-| + 구어를 법률 용어로 바꾸는 사전 + 조문 제목 가중 (채택) | **0.77** | **0.80** | **0.66** |
+| + 구어를 법률 용어로 바꾸는 사전 + 조문 제목 가중 (채택) | **0.80** | **0.83** | **0.69** |
 
-기간제법 26개 조문을 더한 뒤(v1.2) 다시 잰 값입니다. 더하기 전에는 Recall@5 0.83, MRR 0.68이었습니다.
+2026-12-30에 용어 사전을 보강한 뒤 잰 값입니다. 보강 전(v1.5)에는 Recall@3 0.77, Recall@5 0.80, MRR 0.66이었습니다.
+
+사전에는 "알바비 떼였어요", "빨간날에 일했어요", "꺾기 당했어요"처럼 법 용어가 없는 말을 더했습니다.
+만드는 쪽이 아는 말(법 조문)과 쓰는 사람이 떠올리는 말이 달라서 생긴 빈틈이라, 평소 말투 24문항(`eval/qa_words.jsonl`)을 만들어 고쳤습니다.
+이 24문항에서 맞는 조문이 상위 3개 안에 든 것은 보강 전 4개, 보강 뒤 24개입니다. 고칠 때 쓴 문항이라 성능 지표로는 보지 않습니다.
 
 ## 배포 상태와 한계
 
 - 누구나 붙을 수 있는 공개 MCP 주소는 열어 두지 않았습니다. 써 보려면 아래 "실행"대로 로컬에서 돌립니다.
 - 배포 기록은 2026 비 마이 에이전트 공모전의 Be My Agent 빌더에 올린 것 하나입니다. 이 레포를 Git 소스로 빌드해 MCP 서버로 올렸고, 수정한 v1.1이 자동 보안 검수를 통과해 2026-12-11 14:07부터 빌더 안에서 운영했습니다(v1.0은 반려). 지금도 켜져 있는지는 따로 확인하지 않았습니다. 그 위에 만든 에이전트의 엔드포인트는 빌더가 발급한 API 키가 있어야 불립니다. 설정과 릴리즈 기록은 [BUILDER_SETUP.md](BUILDER_SETUP.md)에 있습니다.
-- 검증셋 Recall@5가 0.80이라, 30문항 중 일부는 맞는 조문이 5위 안에 들지 않습니다. 질문셋은 개발용 36문항과 검증용 30문항이 전부입니다.
+- 검증셋 Recall@5가 0.83이라, 30문항 중 일부는 맞는 조문이 5위 안에 들지 않습니다. 질문셋은 개발용 36문항, 검증용 30문항, 사전을 보강할 때 쓴 평소 말투 24문항이 전부입니다.
 - 퇴직금 계산은 평균임금이 통상임금보다 낮을 때 통상임금을 쓰는 규정과 평균임금 제외기간을 반영하지 않습니다.
 - 상시 근로자 수는 법에 정한 산정 방식으로 세지 않고, 사용자가 5명 이상인지 말한 값을 그대로 씁니다.
 - 연차휴가 일수를 계산하는 도구는 없습니다.
@@ -56,7 +60,7 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 docker build -t labor-rights-helper . && docker run -p 8000:8000 labor-rights-helper
 ```
 
-푸시마다 GitHub Actions가 위 테스트와 아래 검증셋 평가를 돌려, 검증셋 Recall@5가 0.80으로 나오는지 확인합니다. [![test](https://github.com/gawbi/labor-rights-helper-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/gawbi/labor-rights-helper-mcp/actions/workflows/test.yml)
+푸시마다 GitHub Actions가 위 테스트와 아래 검증셋 평가를 돌려, 검증셋 Recall@5가 0.83(30문항 중 25개)으로 나오는지 확인합니다. [![test](https://github.com/gawbi/labor-rights-helper-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/gawbi/labor-rights-helper-mcp/actions/workflows/test.yml)
 
 ## 파일
 
