@@ -29,6 +29,8 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 docker build -t labor-rights-helper . && docker run -p 8000:8000 labor-rights-helper
 ```
 
+푸시마다 GitHub Actions가 위 테스트와 아래 검증셋 평가를 돌려, 검증셋 Recall@5가 0.80으로 나오는지 확인합니다. [![test](https://github.com/gawbi/labor-rights-helper-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/gawbi/labor-rights-helper-mcp/actions/workflows/test.yml)
+
 ## 검색 설정 평가
 
 AutoRAG처럼 같은 질문셋으로 검색 설정 조합을 비교해 가장 좋은 설정을 골랐습니다.
